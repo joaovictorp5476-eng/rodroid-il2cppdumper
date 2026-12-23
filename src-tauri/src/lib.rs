@@ -26,10 +26,12 @@ macro_rules! dbg_eprintln {
 
 use std::fs;
 use std::sync::{Arc, Mutex};
+use std::str::FromStr;
 use std::time::Instant;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_fs::FsExt;
 
 use crate::config::Config;
 use crate::executor::Il2CppExecutor;
@@ -83,6 +85,24 @@ struct BinaryInfo {
 struct AppState {
     input_sender: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     dump_running: Mutex<bool>,
+}
+
+/// Read a user-selected input through Tauri's cross-platform filesystem layer.
+/// On Android this resolves SAF content:// URIs through ContentResolver instead
+/// of incorrectly passing them to std::fs::read (which only accepts real paths).
+fn read_input_file(app: &AppHandle, path: &str, label: &str) -> std::result::Result<Vec<u8>, String> {
+    let file_path = tauri_plugin_fs::FilePath::from_str(path)
+        .expect("FilePath parsing is infallible");
+
+    app.fs().read(file_path).map_err(|error| {
+        if path.starts_with("content://") {
+            format!(
+                "Failed to read {label} from Android document provider: {error}. Re-select the file using the in-app picker and try again."
+            )
+        } else {
+            format!("Failed to read {label} at '{path}': {error}")
+        }
+    })
 }
 
 fn emit_log(app: &AppHandle, message: &str) {
@@ -1302,7 +1322,7 @@ fn run_dump(
     fs::create_dir_all(&final_output).map_err(|e| format!("Failed to create output dir: {e}"))?;
 
     emit_log(app, "Initializing IL2CPP binary...");
-    let il2cpp_bytes = fs::read(binary_path).map_err(|e| format!("Failed to read binary: {e}"))?;
+    let il2cpp_bytes = read_input_file(app, binary_path, "IL2CPP binary")?;
 
     let unity_version_str = detect_unity_version(&il2cpp_bytes);
     if let Some(ref uv) = unity_version_str {
@@ -1310,8 +1330,7 @@ fn run_dump(
     }
 
     emit_log(app, "Initializing metadata...");
-    let mut metadata_bytes =
-        fs::read(metadata_path).map_err(|e| format!("Failed to read metadata: {e}"))?;
+    let mut metadata_bytes = read_input_file(app, metadata_path, "metadata")?;
     let metadata_magic = read_magic_u32(&metadata_bytes);
     if metadata_magic != MAGIC_METADATA {
         match try_decrypt_metadata(&mut metadata_bytes) {
@@ -1460,8 +1479,8 @@ fn run_dump(
 }
 
 #[tauri::command]
-fn detect_binary(path: String) -> std::result::Result<BinaryInfo, String> {
-    let data = fs::read(&path).map_err(|e| format!("Failed to read file: {e}"))?;
+fn detect_binary(app: AppHandle, path: String) -> std::result::Result<BinaryInfo, String> {
+    let data = read_input_file(&app, &path, "IL2CPP binary")?;
     let format = detect_format(&data).to_string();
     let unity_version = detect_unity_version(&data).unwrap_or_default();
     Ok(BinaryInfo {
@@ -1638,9 +1657,8 @@ fn get_default_config() -> String {
 /// Load `global-metadata.dat` and return the assembly → namespace → type tree
 /// for the GUI class picker. Does not require the IL2CPP binary.
 #[tauri::command]
-fn list_type_tree(metadata_path: String, codm: Option<bool>) -> Result<String, String> {
-    let mut metadata_bytes =
-        fs::read(&metadata_path).map_err(|e| format!("Failed to read metadata: {e}"))?;
+fn list_type_tree(app: AppHandle, metadata_path: String, codm: Option<bool>) -> Result<String, String> {
+    let mut metadata_bytes = read_input_file(&app, &metadata_path, "metadata")?;
     let metadata_magic = read_magic_u32(&metadata_bytes);
     if metadata_magic != MAGIC_METADATA {
         try_decrypt_metadata(&mut metadata_bytes).ok_or_else(|| {
