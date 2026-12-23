@@ -63,9 +63,14 @@
 
   async function pickBinary() {
     const osType = await type();
+    // Android's Storage Access Framework does not consistently honor the
+    // desktop extension-filter list (especially the "*" pseudo-extension).
+    // Let the system document picker choose the binary without a filter.
     const file = await open({
       multiple: false,
-      ...(osType === "ios" ? {} : { filters: [{ name: "IL2CPP Binary", extensions: ["so", "dll", "exe", "dylib", "nso", "wasm", "*"] }] }),
+      ...(osType === "android" || osType === "ios"
+        ? {}
+        : { filters: [{ name: "IL2CPP Binary", extensions: ["so", "dll", "exe", "dylib", "nso", "wasm"] }] }),
     });
     if (file) {
       let finalPath = file;
